@@ -38,6 +38,12 @@ export class CacheService implements OnModuleDestroy {
   private connecting = false;
   private connectionAttempts = 0;
   private readonly maxConnectionAttempts = 5;
+  // Once a burst of failed attempts hits the cap we back off instead of giving up forever: after this
+  // cooldown the burst counter is reset and a fresh attempt is allowed, so a Redis that was slow to come
+  // up at boot (or briefly went away) reconnects on its own. Without this the counter sticks at the cap
+  // and isAvailable() never tries again for the life of the process.
+  private readonly reconnectCooldownMs = 30_000;
+  private nextRetryAfter = 0; // epoch ms; only meaningful once connectionAttempts hits the cap
 
   constructor(private readonly configService: ConfigService) {
     // Check REDIS_ENABLED env var directly (from saved .env.generated)
@@ -98,6 +104,8 @@ export class CacheService implements OnModuleDestroy {
       this.logger.warn(`Redis connection failed (attempt ${this.connectionAttempts}): ${String(error)}`);
       this.redis = null;
       this.connecting = false;
+      // Arm the cooldown so a burst that exhausts maxConnectionAttempts can retry later (see isAvailable).
+      this.nextRetryAfter = Date.now() + this.reconnectCooldownMs;
       return false;
     }
   }
@@ -139,9 +147,16 @@ export class CacheService implements OnModuleDestroy {
   async isAvailable(): Promise<boolean> {
     if (!this.enabled) return false;
 
-    // If not connected, try to connect (with rate limiting)
-    if (!this.redis && this.connectionAttempts < this.maxConnectionAttempts) {
-      await this.tryConnect();
+    // If not connected, try to connect. Within a burst we rate-limit to maxConnectionAttempts; once that
+    // is exhausted we don't give up permanently — after reconnectCooldownMs we reset the burst and try
+    // again, so a Redis that was unavailable at boot (or briefly dropped) recovers on its own.
+    if (!this.redis) {
+      if (this.connectionAttempts < this.maxConnectionAttempts) {
+        await this.tryConnect();
+      } else if (Date.now() >= this.nextRetryAfter) {
+        this.connectionAttempts = 0;
+        await this.tryConnect();
+      }
     }
 
     return this.ping();

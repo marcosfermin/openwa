@@ -68,6 +68,23 @@ describe('validateEnv', () => {
     );
     // The default data path is fine.
     expect(() => validateEnv({ DATABASE_TYPE: 'sqlite', DATABASE_NAME: './data/openwa.sqlite' })).not.toThrow();
+    // The collision is detected against the OVERRIDDEN main path (MAIN_DATABASE_NAME), not just the
+    // hardcoded default — otherwise a custom main path sharing the data file would slip through.
+    expect(() =>
+      validateEnv({
+        DATABASE_TYPE: 'sqlite',
+        DATABASE_NAME: './data/custom-main.sqlite',
+        MAIN_DATABASE_NAME: './data/custom-main.sqlite',
+      }),
+    ).toThrow(/DATABASE_NAME/);
+    // And a data path that matches the DEFAULT main file but not the override is correctly allowed.
+    expect(() =>
+      validateEnv({
+        DATABASE_TYPE: 'sqlite',
+        DATABASE_NAME: './data/main.sqlite',
+        MAIN_DATABASE_NAME: './data/elsewhere.sqlite',
+      }),
+    ).not.toThrow();
     // Postgres uses a bare DB name, never a file path — must not false-positive.
     expect(() =>
       validateEnv({

@@ -25,4 +25,9 @@ describe('SendBulkMessageDto nested media validation', () => {
   it('rejects a non-string base64 inside a media object', async () => {
     expect((await validateBulk(imageItem({ base64: 12345 }))).length).toBeGreaterThan(0);
   });
+
+  it('rejects an empty messages array (no-op batch -> 400)', async () => {
+    const errors = await validateBulk({ messages: [] });
+    expect(errors.some(e => e.property === 'messages')).toBe(true);
+  });
 });

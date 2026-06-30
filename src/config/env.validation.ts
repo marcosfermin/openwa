@@ -2,7 +2,8 @@ import { resolve } from 'path';
 
 type EnvConfig = Record<string, unknown>;
 
-// The 'main' (auth/audit) connection is always this fixed SQLite file (not env-overridable).
+// Default path for the 'main' (auth/audit) SQLite connection. Overridable via MAIN_DATABASE_NAME
+// (see configuration.ts), so the collision check below must resolve the actual configured path.
 const MAIN_DB_PATH = './data/main.sqlite';
 
 /**
@@ -51,8 +52,12 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     // migration ledgers + synchronize policies against the same tables, risking schema divergence and
     // lock contention. (Postgres DATABASE_NAME is a bare db name, so this never applies there.)
     const dataDbName = str('DATABASE_NAME');
-    if (dataDbName && resolve(dataDbName) === resolve(MAIN_DB_PATH)) {
-      errors.push(`DATABASE_NAME must not point at the main database file (${MAIN_DB_PATH}); use a separate file`);
+    // Resolve the main DB to its actual configured path: MAIN_DATABASE_NAME can override the default,
+    // and a collision against the *override* is the case we must catch (comparing against the hardcoded
+    // default would miss it).
+    const mainDbPath = str('MAIN_DATABASE_NAME') ?? MAIN_DB_PATH;
+    if (dataDbName && resolve(dataDbName) === resolve(mainDbPath)) {
+      errors.push(`DATABASE_NAME must not point at the main database file (${mainDbPath}); use a separate file`);
     }
   }
 
