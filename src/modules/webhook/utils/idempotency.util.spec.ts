@@ -154,6 +154,21 @@ describe('Idempotency Utils', () => {
       const key = generateIdempotencyKey('custom.event', {});
       expect(key).toMatch(/^evt_custom_event_[a-f0-9]{12}$/);
     });
+
+    it('hashes the payload independently of top-level key order (deterministic)', () => {
+      const a = generateIdempotencyKey('group.update', { groupId: 'G', subject: 'X', announce: true });
+      const b = generateIdempotencyKey('group.update', { announce: true, subject: 'X', groupId: 'G' });
+      expect(a).toBe(b);
+    });
+
+    it('distinguishes payloads that differ only in a NESTED field', () => {
+      // Regression: hashData previously used `JSON.stringify(data, Object.keys(data).sort())`, where the
+      // array is a recursive property allowlist — nested keys absent from the top level were dropped from
+      // the hash, so these two genuinely different updates collided onto one idempotency key.
+      const a = generateIdempotencyKey('group.update', { groupId: 'G', changes: { subject: 'Old' } });
+      const b = generateIdempotencyKey('group.update', { groupId: 'G', changes: { subject: 'New' } });
+      expect(a).not.toBe(b);
+    });
   });
 
   describe('generateDeliveryId', () => {

@@ -353,6 +353,39 @@ describe('BaileysAdapter lifecycle hardening — I4 reconnect backoff', () => {
     expect(onError).toHaveBeenCalledWith(expect.stringContaining('exhausted'));
   });
 
+  it('I4: duplicate close events while a reconnect is pending do NOT inflate the attempt counter', async () => {
+    const onError = jest.fn();
+    const adapter = await initWithRealTimers({ onError });
+
+    jest.useFakeTimers();
+
+    // One real drop schedules a reconnect (counter -> 1). A burst of further close events arrives before
+    // the timer fires — Baileys can emit several per drop (stream-error then socket close). The in-flight
+    // timer guard must discard them WITHOUT bumping the counter; otherwise a single real drop would push
+    // reconnectAttempts past MAX and the next drop would wrongly go straight to FAILED.
+    fireRecoverableClose();
+    for (let i = 0; i < 10; i++) {
+      fireRecoverableClose(); // duplicates, no timer advance — should be ignored by the pending-timer guard
+    }
+    await jest.runAllTimersAsync();
+
+    // Still healthy and reconnecting: the duplicates did not count, so we are nowhere near exhaustion.
+    expect(adapter.getStatus()).not.toBe(EngineStatus.FAILED);
+    expect(onError).not.toHaveBeenCalled();
+
+    // Prove the counter is really at 1: it takes MAX-1 more *distinct* cycles, then one exhausting drop.
+    for (let i = 0; i < 4 /* up to MAX (5) */; i++) {
+      fireRecoverableClose();
+      await jest.runAllTimersAsync();
+    }
+    fireRecoverableClose();
+    await jest.runAllTimersAsync();
+
+    expect(adapter.getStatus()).toBe(EngineStatus.FAILED);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining('exhausted'));
+  });
+
   it('I4: successful connection resets the reconnect counter (next drop can reconnect again)', async () => {
     const onError = jest.fn();
     const adapter = await initWithRealTimers({ onError });
@@ -965,12 +998,16 @@ describe('BaileysAdapter inbound fan-out', () => {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     const msg = onMessage.mock.calls[0][0] as {
       type: string;
+      body: string;
       media: { mimetype: string; filename?: string; data: string };
     };
     expect(msg.type).toBe('document');
     expect(msg.media.mimetype).toBe('application/pdf');
     expect(msg.media.filename).toBe('report.pdf');
     expect(msg.media.data).toBe(docBuf.toString('base64'));
+    // #473-adjacent: the caption nested under documentWithCaptionMessage must survive into the body
+    // (read from the normalized content, not the raw wrapper which has no top-level documentMessage).
+    expect(msg.body).toBe('Q1 report');
   });
 
   it('inbound location: populates the location field with coordinates', async () => {

@@ -340,12 +340,15 @@ export class BaileysAdapter implements IWhatsAppEngine {
         this.callbacks.onError?.(`reconnect attempts exhausted (${this.reconnectAttempts})`);
         return;
       }
-      this.reconnectAttempts += 1;
-      const delay = Math.min(30_000, 1_000 * 2 ** (this.reconnectAttempts - 1));
-      // Guard: if a timer is already pending, don't stack another one.
+      // Guard: if a timer is already pending, don't stack another one — and don't bump the attempt
+      // counter either. Baileys can emit several `connection:'close'` updates for a single drop (e.g.
+      // stream-error then socket close); counting each would exhaust MAX_RECONNECT_ATTEMPTS after far
+      // fewer real reconnect cycles than intended. Only the close that actually schedules a retry counts.
       if (this.reconnectTimer) {
         return;
       }
+      this.reconnectAttempts += 1;
+      const delay = Math.min(30_000, 1_000 * 2 ** (this.reconnectAttempts - 1));
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = undefined;
         if (this.intentionalClose) {
@@ -1009,13 +1012,17 @@ export class BaileysAdapter implements IWhatsAppEngine {
     const b = await this.loadLib();
     const content = msg.message ?? {};
 
-    // Body: text first, then media caption as fallback.
+    // Body: text first, then media caption as fallback. Read from the normalized content so wrapper
+    // shapes are unwrapped to their inner message — notably `documentWithCaptionMessage` (a document
+    // sent with a caption nests the real `documentMessage`), but also ephemeral/view-once wrappers.
+    // Reading captions off the raw `content` would lose them for all of those.
+    const normalized = b.normalizeMessageContent(content) ?? content;
     const body =
-      content.conversation ??
-      content.extendedTextMessage?.text ??
-      content.imageMessage?.caption ??
-      content.videoMessage?.caption ??
-      content.documentMessage?.caption ??
+      normalized.conversation ??
+      normalized.extendedTextMessage?.text ??
+      normalized.imageMessage?.caption ??
+      normalized.videoMessage?.caption ??
+      normalized.documentMessage?.caption ??
       '';
 
     // --- location ---
@@ -1232,6 +1239,30 @@ export class BaileysAdapter implements IWhatsAppEngine {
   }
 
   /**
+   * Best-effort body/caption extraction that unwraps the common Baileys wrapper shapes (ephemeral,
+   * view-once, document-with-caption) without needing the lib's async `normalizeMessageContent`. Used by
+   * the synchronous history map; the live path in `mapMessage` uses the lib's recursive normalizer.
+   * Without the unwrap a `documentWithCaptionMessage` (caption nested under `.message.documentMessage`)
+   * yields an empty body and the caption is lost.
+   */
+  private static extractBody(content: WAMessage['message']): string {
+    const inner =
+      content?.ephemeralMessage?.message ??
+      content?.viewOnceMessage?.message ??
+      content?.viewOnceMessageV2?.message ??
+      content?.documentWithCaptionMessage?.message ??
+      content;
+    return (
+      inner?.conversation ??
+      inner?.extendedTextMessage?.text ??
+      inner?.imageMessage?.caption ??
+      inner?.videoMessage?.caption ??
+      inner?.documentMessage?.caption ??
+      ''
+    );
+  }
+
+  /**
    * Media-free WAMessage -> IncomingMessage map for bulk history (downloading media for thousands of
    * messages would be ruinous; the type is kept, the payload dropped). Returns null for protocol /
    * reaction / key / empty messages, which carry nothing for the chat view.
@@ -1249,13 +1280,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
     ) {
       return null;
     }
-    const body =
-      content.conversation ??
-      content.extendedTextMessage?.text ??
-      content.imageMessage?.caption ??
-      content.videoMessage?.caption ??
-      content.documentMessage?.caption ??
-      '';
+    const body = BaileysAdapter.extractBody(content);
     return buildIncomingMessageFromBaileys(
       {
         id: msg.key.id,

@@ -11,12 +11,34 @@ function toStr(value: unknown, fallback = 'unknown'): string {
 }
 
 /**
+ * Deterministic JSON with object keys sorted at every level, so two payloads that differ only in key
+ * order hash identically. NOTE: a previous version used `JSON.stringify(data, Object.keys(data).sort())`
+ * — passing an array as the replacer makes it a *recursive property allowlist*, not a key sorter, so any
+ * nested key absent from the top-level key set was silently dropped from the hash. That let genuinely
+ * different nested payloads collide onto one idempotency key. This recurses properly instead.
+ */
+function stableStringify(v: unknown): string {
+  if (Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']';
+  if (v !== null && typeof v === 'object') {
+    const obj = v as Record<string, unknown>;
+    return (
+      '{' +
+      Object.keys(obj)
+        .sort()
+        .map(k => JSON.stringify(k) + ':' + stableStringify(obj[k]))
+        .join(',') +
+      '}'
+    );
+  }
+  return JSON.stringify(v) ?? 'null';
+}
+
+/**
  * Generate a short hash from data for use in idempotency keys.
  * Used when no unique identifier is available in the payload.
  */
 function hashData(data: Record<string, unknown>): string {
-  const str = JSON.stringify(data, Object.keys(data).sort());
-  return createHash('sha256').update(str).digest('hex').substring(0, 12);
+  return createHash('sha256').update(stableStringify(data)).digest('hex').substring(0, 12);
 }
 
 /**
